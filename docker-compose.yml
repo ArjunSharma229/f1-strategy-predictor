@@ -1,0 +1,63 @@
+# One command brings up the whole system: ollama (LLM), backend (FastAPI +
+# ETL + scheduler + MLflow), and the frontend. A shared named volume holds
+# the feature store and model artifacts so the backend and its scheduler
+# share state.
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-models:/root/.ollama
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # One-shot helper that pulls the model into the ollama volume, then exits.
+  ollama-pull:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_started
+    entrypoint: ["/bin/sh", "/pull-model.sh"]
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.1:8b}
+    volumes:
+      - ./ollama/pull-model.sh:/pull-model.sh:ro
+    restart: "no"
+
+  backend:
+    build: ./backend
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - DATA_ROOT=/data
+      - OLLAMA_BASE=http://ollama:11434
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.1:8b}
+      - SEASONS=${SEASONS:-2022,2023,2024}
+      - HOLDOUT_SEASONS=${HOLDOUT_SEASONS:-2025}
+      - TEST_SEASONS=${TEST_SEASONS:-2024}
+      - RETRAIN_INTERVAL_MIN=${RETRAIN_INTERVAL_MIN:-10}
+    volumes:
+      - f1-data:/data
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: src/Dockerfile.dev
+    depends_on:
+      - backend
+    environment:
+      - BACKEND_URL=http://backend:8000
+    ports:
+      - "5173:5173"
+
+volumes:
+  ollama-models:
+  f1-data:
